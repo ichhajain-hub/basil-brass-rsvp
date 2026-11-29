@@ -202,8 +202,13 @@ export async function classify(
     try {
       const result = await classifyWithGemini(text, key, model);
       return { result, mode: "gemini" };
-    } catch {
-      // Fall through to rules so the app keeps working if the API is down.
+    } catch (e) {
+      // Fall through to rules so the app keeps working if the API is down,
+      // but log the failure so we can diagnose it in Vercel's logs.
+      console.error(
+        "[classify] Gemini call failed, falling back to rules:",
+        e instanceof Error ? e.message : String(e)
+      );
     }
   }
   return { result: classifyWithRules(text), mode: "rules" };
