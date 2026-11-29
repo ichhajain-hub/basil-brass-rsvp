@@ -9,10 +9,13 @@ host a Final headcount email. The system never contacts the caterer.
 
 ## Live app
 
-Replace with your Vercel URL after deploy:
+- **App:** <https://basil-brass-rsvp-blush.vercel.app>
+- **Repo:** <https://github.com/ichhajain-hub/basil-brass-rsvp>
 
-```
-https://<your-app>.vercel.app
+POST the Excel directly from the terminal:
+
+```bash
+curl -F "file=@BasilBrass_Input_Template.xlsx" https://basil-brass-rsvp-blush.vercel.app/api/process
 ```
 
 ## The input format
@@ -33,7 +36,7 @@ the **Final headcount** to the host — plus per-guest outcomes and totals.
 Open `/` for the UI, or POST the Excel directly:
 
 ```bash
-curl -F "file=@BasilBrass_Input_Template.xlsx" https://<your-app>.vercel.app/api/process
+curl -F "file=@BasilBrass_Input_Template.xlsx" https://basil-brass-rsvp-blush.vercel.app/api/process
 ```
 
 The response shape is documented in `lib/types.ts`.
