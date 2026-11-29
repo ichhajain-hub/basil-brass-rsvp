@@ -153,29 +153,29 @@ export async function runSimulation(
   }
 
   // 2) Walk each guest through replies / reminders / clarification.
-  // Since we're simulating the whole lifecycle in one request, time is virtual:
-  // scriptReply tells us whether a guest replies at all, and what their reply is.
+  // Script all replies up front (sync, deterministic), then classify them in
+  // PARALLEL — serverless functions have a short budget and 15–120 guests
+  // × sequential LLM round-trips would blow the window.
   const attendees: Attendee[] = [];
-  let replyCounter = 0;
+  const scripts = guests.map((g) => ({ g, scripted: scriptReply(event.event_id, g) }));
 
-  for (const g of guests) {
-    const scripted = scriptReply(event.event_id, g);
-    let outcome: GuestOutcome = {
-      guest_id: g.guest_id,
-      name: g.name,
-      email: g.email,
-      vip: g.vip,
-      final_status: "NO_REPLY",
-      plus_ones: 0,
-      dietary: [],
-      raw_reply: null,
-      reminders_sent: 0,
-      clarifying_sent: false,
-      escalated: false,
-    };
+  const initialOutcomes: GuestOutcome[] = scripts.map(({ g }) => ({
+    guest_id: g.guest_id,
+    name: g.name,
+    email: g.email,
+    vip: g.vip,
+    final_status: "NO_REPLY",
+    plus_ones: 0,
+    dietary: [],
+    raw_reply: null,
+    reminders_sent: 0,
+    clarifying_sent: false,
+    escalated: false,
+  }));
 
+  // Silent guests get 2 reminders and we're done with them.
+  scripts.forEach(({ g, scripted }, i) => {
     if (scripted.text === "") {
-      // Guest never replies — 2 reminders, then NO_REPLY.
       emails.push({
         to: g.email,
         subject: subj(event, `Reminder 1 — please RSVP`),
@@ -188,77 +188,96 @@ export async function runSimulation(
         body: reminderBody(event, g, 2),
         kind: "REMINDER",
       });
-      outcome.reminders_sent = 2;
-      outcomes.push(outcome);
-      continue;
+      initialOutcomes[i].reminders_sent = 2;
+    } else {
+      initialOutcomes[i].raw_reply = scripted.text;
     }
+  });
 
-    outcome.raw_reply = scripted.text;
-    const first = await classify(scripted.text);
-    classifierMode = first.mode;
-    const initial = first.result;
+  // Parallel-classify every non-silent initial reply.
+  const toClassifyFirst = scripts
+    .map((s, i) => ({ i, text: s.scripted.text }))
+    .filter((x) => x.text !== "");
+  const firstResults = await Promise.all(
+    toClassifyFirst.map((x) => classify(x.text))
+  );
+  firstResults.forEach((r) => {
+    classifierMode = r.mode;
+  });
+  const firstByIndex = new Map<number, (typeof firstResults)[number]>();
+  toClassifyFirst.forEach((x, k) => firstByIndex.set(x.i, firstResults[k]));
 
-    if (initial.class === "ATTENDING") {
-      outcome.final_status = "ATTENDING";
-      outcome.plus_ones = initial.plus_ones;
-      outcome.dietary = initial.dietary;
-      attendees.push({
-        g,
-        outcome,
-        reply_order: ++replyCounter,
-        seats_requested: 1 + initial.plus_ones,
+  // Queue clarifying emails for UNCLEAR cases (synchronous, no LLM).
+  const needsClarification: number[] = [];
+  scripts.forEach(({ g, scripted }, i) => {
+    const r = firstByIndex.get(i);
+    if (!r) return;
+    if (r.result.class === "UNCLEAR") {
+      initialOutcomes[i].clarifying_sent = true;
+      emails.push({
+        to: g.email,
+        subject: subj(event, `Quick clarification on your RSVP`),
+        body: clarifyBody(event, g, scripted.text),
+        kind: "CLARIFY",
       });
-      outcomes.push(outcome);
-      continue;
+      if (scripted.clarification_text) needsClarification.push(i);
     }
+  });
 
-    if (initial.class === "DECLINED" || initial.class === "OPT_OUT") {
-      outcome.final_status = "DECLINED";
-      outcomes.push(outcome);
-      continue;
-    }
+  // Parallel-classify clarifications.
+  const clarResults = await Promise.all(
+    needsClarification.map((i) =>
+      classify(scripts[i].scripted.clarification_text || "")
+    )
+  );
+  clarResults.forEach((r) => {
+    classifierMode = r.mode;
+  });
+  const clarByIndex = new Map<number, (typeof clarResults)[number]>();
+  needsClarification.forEach((i, k) => clarByIndex.set(i, clarResults[k]));
 
-    // UNCLEAR — one clarifying email, then re-classify.
-    outcome.clarifying_sent = true;
-    emails.push({
-      to: g.email,
-      subject: subj(event, `Quick clarification on your RSVP`),
-      body: clarifyBody(event, g, scripted.text),
-      kind: "CLARIFY",
-    });
+  // Reduce to final status per guest + collect attendees in reply order.
+  let replyCounter = 0;
+  scripts.forEach(({ g, scripted }, i) => {
+    const outcome = initialOutcomes[i];
+    if (scripted.text === "") {
+      // already handled (NO_REPLY + reminders)
+      return;
+    }
+    const first = firstByIndex.get(i)!.result;
 
-    const clarText = scripted.clarification_text || "";
-    if (!clarText) {
-      outcome.final_status = "NO_REPLY";
-      outcomes.push(outcome);
-      continue;
+    const resolve = (r: typeof first) => {
+      if (r.class === "ATTENDING") {
+        outcome.final_status = "ATTENDING";
+        outcome.plus_ones = r.plus_ones;
+        outcome.dietary = r.dietary;
+        attendees.push({
+          g,
+          outcome,
+          reply_order: ++replyCounter,
+          seats_requested: 1 + r.plus_ones,
+        });
+      } else if (r.class === "DECLINED" || r.class === "OPT_OUT") {
+        outcome.final_status = "DECLINED";
+      } else {
+        outcome.final_status = "NO_REPLY";
+      }
+    };
+
+    if (first.class === "UNCLEAR") {
+      const clar = clarByIndex.get(i);
+      if (clar) {
+        outcome.raw_reply = `${scripted.text}  ||  ${scripted.clarification_text}`;
+        resolve(clar.result);
+      } else {
+        outcome.final_status = "NO_REPLY";
+      }
+    } else {
+      resolve(first);
     }
-    outcome.raw_reply = `${scripted.text}  ||  ${clarText}`;
-    const second = await classify(clarText);
-    classifierMode = second.mode;
-    const after = second.result;
-    if (after.class === "ATTENDING") {
-      outcome.final_status = "ATTENDING";
-      outcome.plus_ones = after.plus_ones;
-      outcome.dietary = after.dietary;
-      attendees.push({
-        g,
-        outcome,
-        reply_order: ++replyCounter,
-        seats_requested: 1 + after.plus_ones,
-      });
-      outcomes.push(outcome);
-      continue;
-    }
-    if (after.class === "DECLINED" || after.class === "OPT_OUT") {
-      outcome.final_status = "DECLINED";
-      outcomes.push(outcome);
-      continue;
-    }
-    // Still unclear → counted as not attending (brief's rule).
-    outcome.final_status = "NO_REPLY";
-    outcomes.push(outcome);
-  }
+  });
+
+  outcomes.push(...initialOutcomes);
 
   // 3) Apply capacity + VIP priority.
   attendees.sort((a, b) => {
