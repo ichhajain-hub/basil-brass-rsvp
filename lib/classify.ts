@@ -1,4 +1,4 @@
-import Anthropic from "@anthropic-ai/sdk";
+import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 import type { ClassifiedReply } from "./types";
 
 // Normalize a dietary token so counts aggregate sensibly.
@@ -57,9 +57,12 @@ export function classifyWithRules(text: string): ClassifiedReply {
   }
 
   // Maybe / unclear
-  if (/\bmaybe\b|\bperhaps\b|\btrying to\b|\bdepend(s|ing)?\b|\bnot sure\b|\bcheck\b.*\bget back\b|\bsee\b/.test(
+  if (
+    /\bmaybe\b|\bperhaps\b|\btrying to\b|\bdepend(s|ing)?\b|\bnot sure\b|\bcheck\b.*\bget back\b|\bsee\b/.test(
       t
-    ) && !/\byes\b|\bconfirm\b|\bcoming\b|\bin\b/.test(t)) {
+    ) &&
+    !/\byes\b|\bconfirm\b|\bcoming\b|\bin\b/.test(t)
+  ) {
     return { class: "UNCLEAR", plus_ones: 0, dietary: [] };
   }
 
@@ -70,17 +73,14 @@ export function classifyWithRules(text: string): ClassifiedReply {
     )
   ) {
     let plus_ones = 0;
-    // Explicit numeric plus-ones: "+1", "+2", "plus 1"
     const plusNum = t.match(/\+\s*(\d+)|\bplus\s+(\d+)\b/);
     if (plusNum) {
       plus_ones = parseInt(plusNum[1] || plusNum[2] || "0", 10);
     }
-    // "bringing my wife/husband/partner/kids/colleague/friend"
     const singlePartners =
       /\b(bringing|with) (my |a )?(wife|husband|partner|spouse|friend|colleague|son|daughter|guest)\b/g;
     const singleMatches = t.match(singlePartners);
     if (singleMatches) plus_ones = Math.max(plus_ones, singleMatches.length);
-    // "bringing kids" / "two kids"
     const kidsNum = t.match(/\b(\d+|two|three|four)\s+(kids|children|guests)\b/);
     if (kidsNum) {
       const map: Record<string, number> = { two: 2, three: 3, four: 4 };
@@ -91,7 +91,6 @@ export function classifyWithRules(text: string): ClassifiedReply {
       );
     }
     const dietary: string[] = [];
-    // "both veg" / "veg please" / "no onion/garlic" / "gluten-free" / "jain"
     const tokens = [
       "veg",
       "vegetarian",
@@ -122,42 +121,59 @@ export function classifyWithRules(text: string): ClassifiedReply {
   return empty;
 }
 
-// ----------------- Claude classifier (preferred) -----------------
+// ----------------- Gemini classifier (preferred) -----------------
 
-const SYSTEM_PROMPT = `You classify RSVP replies to an event invitation.
+const SYSTEM_INSTRUCTION = `You classify RSVP replies to an event invitation.
 
-Given a guest's free-text reply, output ONLY a JSON object with this exact shape (no prose, no code fences):
-{"class": "ATTENDING" | "DECLINED" | "UNCLEAR" | "OPT_OUT", "plus_ones": <non-negative integer>, "dietary": [<string>, ...]}
+Given a guest's free-text reply, output ONLY a JSON object matching the response schema.
 
 Rules:
 - "ATTENDING" means they confirm they are coming.
 - "DECLINED" means they have clearly said no.
 - "UNCLEAR" means the reply is ambiguous ("maybe", "depends", "will see").
 - "OPT_OUT" means they asked to be removed from the list ("stop emailing me", "unsubscribe").
-- plus_ones counts ONLY the people they are bringing in addition to themselves. "Bringing my wife" => 1. "+2" => 2. No mention => 0.
-- dietary is a lowercase list of tags like "veg", "vegan", "jain", "gluten-free", "halal", "no-nuts". Empty if none mentioned.
-- Return strictly valid JSON. No extra keys. No commentary.`;
+- plus_ones counts ONLY the people they are bringing in addition to themselves.
+  "Bringing my wife" => 1. "+2" => 2. No mention => 0.
+- dietary is a lowercase list of tags like "veg", "vegan", "jain", "gluten-free",
+  "halal", "no-nuts". Empty list if none mentioned.`;
 
-export async function classifyWithClaude(
+const RESPONSE_SCHEMA = {
+  type: SchemaType.OBJECT,
+  properties: {
+    class: {
+      type: SchemaType.STRING,
+      enum: ["ATTENDING", "DECLINED", "UNCLEAR", "OPT_OUT"],
+    },
+    plus_ones: { type: SchemaType.INTEGER },
+    dietary: {
+      type: SchemaType.ARRAY,
+      items: { type: SchemaType.STRING },
+    },
+  },
+  required: ["class", "plus_ones", "dietary"],
+} as const;
+
+export async function classifyWithGemini(
   text: string,
   apiKey: string,
-  model: string
+  modelName: string
 ): Promise<ClassifiedReply> {
-  const client = new Anthropic({ apiKey });
-  const resp = await client.messages.create({
-    model,
-    max_tokens: 200,
-    temperature: 0,
-    system: SYSTEM_PROMPT,
-    messages: [
-      {
-        role: "user",
-        content: `Reply:\n"""${text}"""\n\nReturn the JSON now.`,
-      },
-    ],
+  const genAI = new GoogleGenerativeAI(apiKey);
+  const model = genAI.getGenerativeModel({
+    model: modelName,
+    systemInstruction: SYSTEM_INSTRUCTION,
+    generationConfig: {
+      temperature: 0,
+      maxOutputTokens: 200,
+      responseMimeType: "application/json",
+      // responseSchema is supported by Gemini 1.5+ and 2.x Flash/Pro.
+      responseSchema: RESPONSE_SCHEMA as any,
+    },
   });
-  const chunk = resp.content.find((c) => c.type === "text");
-  const raw = chunk && "text" in chunk ? chunk.text : "";
+  const result = await model.generateContent(
+    `Reply:\n"""${text}"""\n\nReturn the JSON now.`
+  );
+  const raw = result.response.text();
   const match = raw.match(/\{[\s\S]*\}/);
   if (!match) throw new Error(`Classifier returned no JSON: ${raw.slice(0, 200)}`);
   const obj = JSON.parse(match[0]);
@@ -165,24 +181,27 @@ export async function classifyWithClaude(
   if (!["ATTENDING", "DECLINED", "UNCLEAR", "OPT_OUT"].includes(cls)) {
     throw new Error(`Classifier returned invalid class: ${cls}`);
   }
-  const plus_ones = Math.max(0, Number.isFinite(+obj.plus_ones) ? +obj.plus_ones : 0);
+  const plus_ones = Math.max(
+    0,
+    Number.isFinite(+obj.plus_ones) ? +obj.plus_ones : 0
+  );
   const dietary = Array.isArray(obj.dietary)
     ? dedupe(obj.dietary.map((d: unknown) => String(d)))
     : [];
   return { class: cls, plus_ones, dietary };
 }
 
-export type ClassifyMode = "claude" | "rules";
+export type ClassifyMode = "gemini" | "rules";
 
 export async function classify(
   text: string
 ): Promise<{ result: ClassifiedReply; mode: ClassifyMode }> {
-  const key = process.env.ANTHROPIC_API_KEY;
-  const model = process.env.ANTHROPIC_MODEL || "claude-haiku-5-5";
+  const key = process.env.GEMINI_API_KEY;
+  const model = process.env.GEMINI_MODEL || "gemini-2.0-flash";
   if (key) {
     try {
-      const result = await classifyWithClaude(text, key, model);
-      return { result, mode: "claude" };
+      const result = await classifyWithGemini(text, key, model);
+      return { result, mode: "gemini" };
     } catch {
       // Fall through to rules so the app keeps working if the API is down.
     }

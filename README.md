@@ -4,8 +4,8 @@
 
 A web app that ingests one event's guest roster (Excel), runs the full RSVP
 lifecycle (invite → remind → clarify → close window → apply capacity + VIP
-priority), uses Claude to interpret free-text replies, and hands the host a
-Final headcount email. The system never contacts the caterer.
+priority), uses Gemini Flash to interpret free-text replies, and hands the
+host a Final headcount email. The system never contacts the caterer.
 
 ## Live app
 
@@ -65,23 +65,29 @@ The response shape is documented in `lib/types.ts`.
 
 ## The AI piece
 
-Replies are classified by **Claude** (default: `claude-haiku-5-5`, fast + cheap).
-If `ANTHROPIC_API_KEY` is not set, the classifier falls back to a
+Replies are classified by **Gemini Flash** (default: `gemini-2.0-flash`),
+chosen per the Session 1 model-choice framework: low consequence of being
+wrong (each reply is one of four classes, the orchestrator still enforces
+every rule), high volume (one call per guest per event), and sub-second
+latency. Classification uses Gemini's structured-output mode with a
+response schema, so the output is guaranteed to parse.
+
+If `GEMINI_API_KEY` is not set, the classifier falls back to a
 deterministic rule-based parser — the app still runs end-to-end without any
 credentials.
 
-Set your key before deploying:
+Get a key at <https://aistudio.google.com/apikey> and set:
 
 ```
-ANTHROPIC_API_KEY=sk-ant-...
-ANTHROPIC_MODEL=claude-haiku-5-5   # optional override
+GEMINI_API_KEY=...
+GEMINI_MODEL=gemini-2.0-flash   # optional override, e.g. gemini-2.5-flash
 ```
 
 ## Run locally
 
 ```bash
 npm install
-cp .env.example .env.local   # paste your ANTHROPIC_API_KEY (optional)
+cp .env.example .env.local   # paste your GEMINI_API_KEY (optional)
 npm run dev
 ```
 
@@ -96,7 +102,7 @@ vercel --prod
 ```
 
 Then in the Vercel dashboard, Project → Settings → Environment Variables,
-add `ANTHROPIC_API_KEY` (and optionally `ANTHROPIC_MODEL`). Redeploy.
+add `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`). Redeploy.
 
 ## Push to GitHub
 
@@ -120,7 +126,7 @@ lib/
   types.ts                 Shared types
   parseExcel.ts            Excel reader + schema validation
   simulateReplies.ts       Deterministic scripted replies (per guest_id)
-  classify.ts              Claude classifier + rule-based fallback
+  classify.ts              Gemini classifier + rule-based fallback
   orchestrate.ts           State machine: invites → reminders → clarify →
                            capacity + VIP priority → Final headcount
 README.md

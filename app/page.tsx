@@ -116,8 +116,8 @@ export default function Page() {
                     <tr>
                       <th>Classifier</th>
                       <td>
-                        {result.classifier_mode === "claude"
-                          ? "Claude API"
+                        {result.classifier_mode === "gemini"
+                          ? "Gemini API"
                           : "Rule-based fallback"}
                       </td>
                     </tr>

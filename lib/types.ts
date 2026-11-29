@@ -81,5 +81,5 @@ export type ProcessResult = {
     no_reply: number;
     dietary: Record<string, number>;
   };
-  classifier_mode: "claude" | "rules";
+  classifier_mode: "gemini" | "rules";
 };
