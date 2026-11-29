@@ -68,7 +68,7 @@ The response shape is documented in `lib/types.ts`.
 
 ## The AI piece
 
-Replies are classified by **Gemini Flash** (default: `gemini-2.0-flash`),
+Replies are classified by **Gemini Flash** (default: `gemini-3.8-flash`),
 chosen per the Session 1 model-choice framework: low consequence of being
 wrong (each reply is one of four classes, the orchestrator still enforces
 every rule), high volume (one call per guest per event), and sub-second
@@ -83,7 +83,7 @@ Get a key at <https://aistudio.google.com/apikey> and set:
 
 ```
 GEMINI_API_KEY=...
-GEMINI_MODEL=gemini-2.0-flash   # optional override, e.g. gemini-2.5-flash
+GEMINI_MODEL=gemini-3.8-flash   # optional override
 ```
 
 ## Run locally

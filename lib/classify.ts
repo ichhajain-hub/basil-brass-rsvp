@@ -197,7 +197,7 @@ export async function classify(
   text: string
 ): Promise<{ result: ClassifiedReply; mode: ClassifyMode }> {
   const key = process.env.GEMINI_API_KEY;
-  const model = process.env.GEMINI_MODEL || "gemini-2.0-flash";
+  const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
   if (key) {
     try {
       const result = await classifyWithGemini(text, key, model);
