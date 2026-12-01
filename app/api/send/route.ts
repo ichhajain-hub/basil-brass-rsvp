@@ -23,8 +23,11 @@ type SendResult = {
 };
 
 export async function POST(req: NextRequest) {
-  const user = process.env.GMAIL_USER;
-  const pass = process.env.GMAIL_APP_PASSWORD;
+  // Accept either case — Vercel's env var keys are case-sensitive and
+  // locked after creation, so we read whichever the user stored.
+  const user = process.env.GMAIL_USER || process.env.gmail_user;
+  const pass =
+    process.env.GMAIL_APP_PASSWORD || process.env.gmail_app_password;
   if (!user || !pass) {
     return NextResponse.json(
       {
