@@ -15,12 +15,39 @@ const KIND_LABEL: Record<EmailOut["kind"], string> = {
 
 type Decision = "pending" | "approved" | "rejected";
 
+type SendResult = {
+  index: number;
+  kind: EmailOut["kind"];
+  original_to: string;
+  sent_to: string;
+  status: "sent" | "failed";
+  id?: string;
+  error?: string;
+};
+type SendResponse = {
+  ok: boolean;
+  from?: string;
+  mode?: "test" | "live";
+  test_recipient?: string | null;
+  sent?: number;
+  failed?: number;
+  results?: SendResult[];
+  error?: string;
+};
+
 export default function Page() {
   const [file, setFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<ProcessResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
+
+  // Email sending state
+  const [sendMode, setSendMode] = useState<"test" | "live">("test");
+  const [testRecipient, setTestRecipient] = useState<string>("");
+  const [sending, setSending] = useState(false);
+  const [sendResponse, setSendResponse] = useState<SendResponse | null>(null);
+  const [sendErr, setSendErr] = useState<string | null>(null);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -41,6 +68,8 @@ export default function Page() {
         throw new Error(`Server returned ${res.status}: ${text.slice(0, 300)}`);
       }
       setResult(data);
+      setSendResponse(null);
+      setSendErr(null);
       // Default every escalated VIP to pending.
       if (data.status === "ok") {
         const init: Record<string, Decision> = {};
@@ -48,6 +77,10 @@ export default function Page() {
           if (o.escalated) init[o.guest_id] = "pending";
         }
         setDecisions(init);
+        // Pre-fill test recipient with host email.
+        if (data.event?.host_email && !testRecipient) {
+          setTestRecipient(data.event.host_email);
+        }
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -94,6 +127,41 @@ export default function Page() {
 
   function setDecision(id: string, d: Decision) {
     setDecisions((prev) => ({ ...prev, [id]: d }));
+  }
+
+  async function sendEmails() {
+    if (!result || result.status !== "ok") return;
+    if (sendMode === "live") {
+      const warn = `LIVE MODE will email ${result.emails.length} addresses from the roster.\n\nResend requires a verified domain for live sends. Without one, every message will fail.\n\nContinue?`;
+      if (!window.confirm(warn)) return;
+    }
+    if (sendMode === "test" && !testRecipient) {
+      setSendErr("Enter the email address that should receive all test messages.");
+      return;
+    }
+    setSending(true);
+    setSendErr(null);
+    setSendResponse(null);
+    try {
+      const res = await fetch("/api/send", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          emails: result.emails,
+          mode: sendMode,
+          test_recipient: testRecipient || undefined,
+        }),
+      });
+      const data: SendResponse = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `Server returned ${res.status}`);
+      }
+      setSendResponse(data);
+    } catch (e) {
+      setSendErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSending(false);
+    }
   }
 
   function downloadFinal() {
@@ -275,6 +343,119 @@ export default function Page() {
                 <span>No reply</span>
               </div>
             </div>
+          </div>
+
+          {/* SEND EMAILS */}
+          <div className="card send-card">
+            <h2>
+              Send emails to guests
+              <span className="count-chip send-chip">{result.emails.length}</span>
+            </h2>
+            <div className="muted small" style={{ marginBottom: 14 }}>
+              Dispatches every email above through Resend. In <b>test mode</b> all
+              messages go to one address you control (safe for the demo). In <b>live
+              mode</b> they go to the real guest and host addresses — this requires
+              a verified domain in Resend.
+            </div>
+
+            <div className="send-controls">
+              <div className="mode-toggle" role="radiogroup" aria-label="Send mode">
+                <button
+                  type="button"
+                  className={`mode-opt ${sendMode === "test" ? "active" : ""}`}
+                  onClick={() => setSendMode("test")}
+                >
+                  <b>Test mode</b>
+                  <span>Redirect to one inbox</span>
+                </button>
+                <button
+                  type="button"
+                  className={`mode-opt ${sendMode === "live" ? "active" : ""}`}
+                  onClick={() => setSendMode("live")}
+                >
+                  <b>Live mode</b>
+                  <span>Real guest addresses</span>
+                </button>
+              </div>
+
+              {sendMode === "test" && (
+                <label className="test-recipient">
+                  <span>Send every email to:</span>
+                  <input
+                    type="email"
+                    value={testRecipient}
+                    onChange={(e) => setTestRecipient(e.target.value)}
+                    placeholder="you@example.com"
+                  />
+                </label>
+              )}
+
+              <button
+                className="btn primary send-btn"
+                onClick={sendEmails}
+                disabled={sending}
+              >
+                {sending
+                  ? `Sending ${result.emails.length}…`
+                  : `Send ${result.emails.length} emails`}
+              </button>
+            </div>
+
+            {sendErr && <div className="err" style={{ marginTop: 14 }}>{sendErr}</div>}
+
+            {sendResponse && sendResponse.ok && (
+              <div className="send-results">
+                <div className="send-summary">
+                  <div className="stat ok">
+                    <b>{sendResponse.sent}</b>
+                    <span>Sent</span>
+                  </div>
+                  <div className="stat fail">
+                    <b>{sendResponse.failed}</b>
+                    <span>Failed</span>
+                  </div>
+                  <div className="stat">
+                    <b>{sendResponse.mode === "test" ? "TEST" : "LIVE"}</b>
+                    <span>
+                      {sendResponse.mode === "test"
+                        ? `→ ${sendResponse.test_recipient}`
+                        : "to real addresses"}
+                    </span>
+                  </div>
+                </div>
+                <details>
+                  <summary className="muted small">
+                    Per-email delivery log ({sendResponse.results?.length})
+                  </summary>
+                  <table className="send-log">
+                    <thead>
+                      <tr>
+                        <th>Status</th>
+                        <th>Kind</th>
+                        <th>Original to</th>
+                        <th>Sent to</th>
+                        <th>ID / error</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sendResponse.results?.map((r) => (
+                        <tr key={r.index}>
+                          <td>
+                            <span className={`pill ${r.status === "sent" ? "ATTENDING" : "NO_REPLY"}`}>
+                              {r.status}
+                            </span>
+                          </td>
+                          <td className="tag">{r.kind}</td>
+                          <td className="tag">{r.original_to}</td>
+                          <td className="tag">{r.sent_to}</td>
+                          <td className="tag">{r.id || r.error || ""}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </details>
+              </div>
+            )}
           </div>
 
           {/* APPROVALS */}
