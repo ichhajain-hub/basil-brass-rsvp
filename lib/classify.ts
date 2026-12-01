@@ -193,6 +193,24 @@ export async function classifyWithGemini(
 
 export type ClassifyMode = "gemini" | "rules";
 
+const GEMINI_PER_CALL_TIMEOUT_MS = 10_000;
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`classify timeout ${ms}ms`)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      }
+    );
+  });
+}
+
 export async function classify(
   text: string
 ): Promise<{ result: ClassifiedReply; mode: ClassifyMode }> {
@@ -200,11 +218,14 @@ export async function classify(
   const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
   if (key) {
     try {
-      const result = await classifyWithGemini(text, key, model);
+      const result = await withTimeout(
+        classifyWithGemini(text, key, model),
+        GEMINI_PER_CALL_TIMEOUT_MS
+      );
       return { result, mode: "gemini" };
     } catch (e) {
-      // Fall through to rules so the app keeps working if the API is down,
-      // but log the failure so we can diagnose it in Vercel's logs.
+      // Fall through to rules so one slow Gemini call does not blow the 60s
+      // serverless budget for the whole batch.
       console.error(
         "[classify] Gemini call failed, falling back to rules:",
         e instanceof Error ? e.message : String(e)
