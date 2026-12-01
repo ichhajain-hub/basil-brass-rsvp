@@ -42,9 +42,7 @@ export default function Page() {
   const [err, setErr] = useState<string | null>(null);
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
 
-  // Email sending state
-  const [sendMode, setSendMode] = useState<"test" | "live">("test");
-  const [testRecipient, setTestRecipient] = useState<string>("");
+  // Email sending state — emails auto-dispatch on upload, no button.
   const [sending, setSending] = useState(false);
   const [sendResponse, setSendResponse] = useState<SendResponse | null>(null);
   const [sendErr, setSendErr] = useState<string | null>(null);
@@ -77,10 +75,9 @@ export default function Page() {
           if (o.escalated) init[o.guest_id] = "pending";
         }
         setDecisions(init);
-        // Pre-fill test recipient with host email.
-        if (data.event?.host_email && !testRecipient) {
-          setTestRecipient(data.event.host_email);
-        }
+        // Auto-dispatch emails — no button. Live mode goes to each real
+        // recipient on the roster.
+        void autoSend(data.emails);
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -129,16 +126,7 @@ export default function Page() {
     setDecisions((prev) => ({ ...prev, [id]: d }));
   }
 
-  async function sendEmails() {
-    if (!result || result.status !== "ok") return;
-    if (sendMode === "live") {
-      const warn = `LIVE MODE will email ${result.emails.length} real addresses from the roster.\n\nContinue?`;
-      if (!window.confirm(warn)) return;
-    }
-    if (sendMode === "test" && !testRecipient) {
-      setSendErr("Enter the email address that should receive all test messages.");
-      return;
-    }
+  async function autoSend(emails: EmailOut[]) {
     setSending(true);
     setSendErr(null);
     setSendResponse(null);
@@ -146,11 +134,7 @@ export default function Page() {
       const res = await fetch("/api/send", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          emails: result.emails,
-          mode: sendMode,
-          test_recipient: testRecipient || undefined,
-        }),
+        body: JSON.stringify({ emails, mode: "live" }),
       });
       const data: SendResponse = await res.json();
       if (!res.ok || !data.ok) {
@@ -345,65 +329,29 @@ export default function Page() {
             </div>
           </div>
 
-          {/* SEND EMAILS */}
+          {/* EMAIL DISPATCH STATUS (auto) */}
           <div className="card send-card">
             <h2>
-              Send emails to guests
-              <span className="count-chip send-chip">{result.emails.length}</span>
-            </h2>
-            <div className="muted small" style={{ marginBottom: 14 }}>
-              Dispatches every email above through Gmail SMTP. In <b>test mode</b> all
-              messages route to one address you control (safe for the demo). In <b>live
-              mode</b> they go to the real guest and host addresses on the roster.
-            </div>
-
-            <div className="send-controls">
-              <div className="mode-toggle" role="radiogroup" aria-label="Send mode">
-                <button
-                  type="button"
-                  className={`mode-opt ${sendMode === "test" ? "active" : ""}`}
-                  onClick={() => setSendMode("test")}
-                >
-                  <b>Test mode</b>
-                  <span>Redirect to one inbox</span>
-                </button>
-                <button
-                  type="button"
-                  className={`mode-opt ${sendMode === "live" ? "active" : ""}`}
-                  onClick={() => setSendMode("live")}
-                >
-                  <b>Live mode</b>
-                  <span>Real guest addresses</span>
-                </button>
-              </div>
-
-              {sendMode === "test" && (
-                <label className="test-recipient">
-                  <span>Send every email to:</span>
-                  <input
-                    type="email"
-                    value={testRecipient}
-                    onChange={(e) => setTestRecipient(e.target.value)}
-                    placeholder="you@example.com"
-                  />
-                </label>
+              Emails
+              {sendResponse && (
+                <span className="count-chip send-chip">
+                  {sendResponse.sent}/{result.emails.length}
+                </span>
               )}
-
-              <button
-                className="btn primary send-btn"
-                onClick={sendEmails}
-                disabled={sending}
-              >
-                {sending
-                  ? `Sending ${result.emails.length}…`
-                  : `Send ${result.emails.length} emails`}
-              </button>
-            </div>
-
-            {sendErr && <div className="err" style={{ marginTop: 14 }}>{sendErr}</div>}
-
+            </h2>
+            {sending && (
+              <div className="muted small">
+                Dispatching {result.emails.length} emails through Gmail SMTP…
+              </div>
+            )}
+            {sendErr && <div className="err">Send failed: {sendErr}</div>}
             {sendResponse && sendResponse.ok && (
-              <div className="send-results">
+              <>
+                <div className="muted small" style={{ marginBottom: 12 }}>
+                  Dispatched automatically on upload. {sendResponse.sent} delivered,
+                  {" "}{sendResponse.failed} failed. Each guest received the invite
+                  at the address on the roster.
+                </div>
                 <div className="send-summary">
                   <div className="stat ok">
                     <b>{sendResponse.sent}</b>
@@ -414,12 +362,8 @@ export default function Page() {
                     <span>Failed</span>
                   </div>
                   <div className="stat">
-                    <b>{sendResponse.mode === "test" ? "TEST" : "LIVE"}</b>
-                    <span>
-                      {sendResponse.mode === "test"
-                        ? `→ ${sendResponse.test_recipient}`
-                        : "to real addresses"}
-                    </span>
+                    <b>LIVE</b>
+                    <span>to roster addresses</span>
                   </div>
                 </div>
                 <details>
@@ -431,8 +375,7 @@ export default function Page() {
                       <tr>
                         <th>Status</th>
                         <th>Kind</th>
-                        <th>Original to</th>
-                        <th>Sent to</th>
+                        <th>To</th>
                         <th>ID / error</th>
                       </tr>
                     </thead>
@@ -445,7 +388,6 @@ export default function Page() {
                             </span>
                           </td>
                           <td className="tag">{r.kind}</td>
-                          <td className="tag">{r.original_to}</td>
                           <td className="tag">{r.sent_to}</td>
                           <td className="tag">{r.id || r.error || ""}</td>
                         </tr>
@@ -453,7 +395,7 @@ export default function Page() {
                     </tbody>
                   </table>
                 </details>
-              </div>
+              </>
             )}
           </div>
 
