@@ -29,7 +29,13 @@ export default function Page() {
       const fd = new FormData();
       fd.append("file", file);
       const res = await fetch("/api/process", { method: "POST", body: fd });
-      const data: ProcessResult = await res.json();
+      const text = await res.text();
+      let data: ProcessResult;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        throw new Error(`Server returned ${res.status}: ${text.slice(0, 300)}`);
+      }
       setResult(data);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -45,7 +51,7 @@ export default function Page() {
         <p>
           Upload an event roster (<code>.xlsx</code> with <b>Guests</b> and{" "}
           <b>Event</b> sheets). The system emails every guest, chases
-          non-responders, interprets replies with Claude, applies capacity +
+          non-responders, interprets replies with Gemini Flash, applies capacity +
           VIP rules, and hands the host a Final headcount. It never contacts
           the caterer.
         </p>
