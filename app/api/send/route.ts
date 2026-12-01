@@ -1,15 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Resend } from "resend";
+import nodemailer from "nodemailer";
 import type { EmailOut } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
-
-// Resend's free tier without a verified domain can ONLY send from
-// onboarding@resend.dev AND can ONLY deliver to the account owner's email.
-// So in "test" mode (the default) we rewrite every recipient to a single
-// address chosen by the user — great for the demo and safe for fake rosters.
-const DEFAULT_FROM = "Basil & Brass <onboarding@resend.dev>";
 
 type SendBody = {
   emails: EmailOut[];
@@ -29,13 +23,14 @@ type SendResult = {
 };
 
 export async function POST(req: NextRequest) {
-  const key = process.env.RESEND_API_KEY;
-  if (!key) {
+  const user = process.env.GMAIL_USER;
+  const pass = process.env.GMAIL_APP_PASSWORD;
+  if (!user || !pass) {
     return NextResponse.json(
       {
         ok: false,
         error:
-          "RESEND_API_KEY is not set on the server. Add it in Vercel → Settings → Environment Variables, then redeploy.",
+          "GMAIL_USER and GMAIL_APP_PASSWORD must be set on the server. Enable 2FA on your Google account, create an App Password at https://myaccount.google.com/apppasswords, and add both to Vercel → Settings → Environment Variables.",
       },
       { status: 500 }
     );
@@ -59,46 +54,45 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const from = process.env.RESEND_FROM || DEFAULT_FROM;
-  const resend = new Resend(key);
+  // Gmail SMTP with an App Password. Port 465 TLS is the simplest reliable
+  // config; 587 STARTTLS also works but has more edge cases.
+  const transporter = nodemailer.createTransport({
+    host: "smtp.gmail.com",
+    port: 465,
+    secure: true,
+    auth: { user, pass },
+  });
+
+  const fromName = process.env.MAIL_FROM_NAME || "Basil & Brass";
+  const from = `"${fromName}" <${user}>`;
+
   const results: SendResult[] = [];
 
-  // Resend free tier is 2 rps — send sequentially with a tiny gap.
+  // Gmail's send rate is generous; a small gap keeps us well-behaved on
+  // shared IPs and avoids being flagged as bulk.
   for (let i = 0; i < emails.length; i++) {
     const em = emails[i];
     const recipient = mode === "test" ? test_recipient! : em.to;
-    // In test mode, tag the subject so you can tell which original guest it was for.
     const subject =
       mode === "test"
         ? `[TEST → was ${em.to}] ${em.subject}`
         : em.subject;
 
     try {
-      const r = await resend.emails.send({
+      const info = await transporter.sendMail({
         from,
         to: recipient,
         subject,
         text: em.body,
       });
-      if (r.error) {
-        results.push({
-          index: i,
-          kind: em.kind,
-          original_to: em.to,
-          sent_to: recipient,
-          status: "failed",
-          error: r.error.message || String(r.error),
-        });
-      } else {
-        results.push({
-          index: i,
-          kind: em.kind,
-          original_to: em.to,
-          sent_to: recipient,
-          status: "sent",
-          id: r.data?.id,
-        });
-      }
+      results.push({
+        index: i,
+        kind: em.kind,
+        original_to: em.to,
+        sent_to: recipient,
+        status: "sent",
+        id: info.messageId,
+      });
     } catch (e) {
       results.push({
         index: i,
@@ -110,8 +104,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 600 ms gap keeps us comfortably under 2 rps.
-    if (i < emails.length - 1) await new Promise((r) => setTimeout(r, 600));
+    if (i < emails.length - 1) await new Promise((r) => setTimeout(r, 300));
   }
 
   const sent = results.filter((r) => r.status === "sent").length;

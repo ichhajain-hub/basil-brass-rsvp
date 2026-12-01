@@ -132,7 +132,7 @@ export default function Page() {
   async function sendEmails() {
     if (!result || result.status !== "ok") return;
     if (sendMode === "live") {
-      const warn = `LIVE MODE will email ${result.emails.length} addresses from the roster.\n\nResend requires a verified domain for live sends. Without one, every message will fail.\n\nContinue?`;
+      const warn = `LIVE MODE will email ${result.emails.length} real addresses from the roster.\n\nContinue?`;
       if (!window.confirm(warn)) return;
     }
     if (sendMode === "test" && !testRecipient) {
@@ -352,10 +352,9 @@ export default function Page() {
               <span className="count-chip send-chip">{result.emails.length}</span>
             </h2>
             <div className="muted small" style={{ marginBottom: 14 }}>
-              Dispatches every email above through Resend. In <b>test mode</b> all
-              messages go to one address you control (safe for the demo). In <b>live
-              mode</b> they go to the real guest and host addresses — this requires
-              a verified domain in Resend.
+              Dispatches every email above through Gmail SMTP. In <b>test mode</b> all
+              messages route to one address you control (safe for the demo). In <b>live
+              mode</b> they go to the real guest and host addresses on the roster.
             </div>
 
             <div className="send-controls">
